@@ -110,7 +110,7 @@
     }
   }
 
-  const SYNC_SERVER_URL = 'wss://sync.videoframe2.com';
+  const SYNC_SERVER_URL = 'wss://suseqa.moe/sync';
 
   window.__RYH_EXT__ = {
     isExtensionContextValid,

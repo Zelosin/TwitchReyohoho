@@ -268,6 +268,7 @@
     players: [],
     activePlayerId: '',
     syncEnabled: false,
+    syncConnected: false,
     syncViewerCount: 0,
     rutubeQueue: [],
     rutubeRoomId: ''
@@ -528,10 +529,13 @@
       if (!supported || !playerState.syncEnabled) {
         viewerEl.textContent = '';
         viewerEl.classList.add('hidden');
+      } else if (!playerState.syncConnected) {
+        viewerEl.textContent = 'нет связи';
+        viewerEl.classList.remove('hidden');
       } else {
         const count = Number(playerState.syncViewerCount) || 0;
-        viewerEl.textContent = count > 0 ? `${count} зрит.` : '';
-        viewerEl.classList.toggle('hidden', count <= 0);
+        viewerEl.textContent = `${count} зрит.`;
+        viewerEl.classList.remove('hidden');
       }
     }
   }
@@ -861,6 +865,7 @@
       if (data.type === 'sync-viewers') {
         const count = Number(data.detail?.count) || 0;
         const grew = count > lastRutubeViewerCount;
+        playerState.syncConnected = true;
         playerState.syncViewerCount = count;
         updateSyncUi();
 
@@ -876,7 +881,16 @@
         return;
       }
 
+      if (data.type === 'sync-error') {
+        playerState.syncConnected = false;
+        playerState.syncViewerCount = 0;
+        updateSyncUi();
+        return;
+      }
+
       if (data.type === 'sync-connected') {
+        playerState.syncConnected = true;
+        updateSyncUi();
         if (playerState.mode === 'rutube' && playerState.syncEnabled) {
           if (normalizeRutubeVideoId(playerState.filmId)) {
             // Share playlist only — avoid play/pause fight on join.
@@ -895,6 +909,7 @@
 
       if (data.type === 'sync-disconnected') {
         if (playerState.syncEnabled) {
+          playerState.syncConnected = false;
           playerState.syncViewerCount = 0;
           lastRutubeViewerCount = 0;
           updateSyncUi();
@@ -1756,7 +1771,7 @@
 
     const overlay = document.createElement('div');
     overlay.id = OVERLAY_ID;
-    overlay.className = 'ryh-player-overlay';
+    overlay.className = `ryh-player-overlay${filmService === 'pih' ? ' ryh-pih-overlay' : ''}`;
     overlay.innerHTML = `
       <div class="ryh-player-bar">
         <span class="ryh-player-title">${escapeHtml(title)}</span>
@@ -1816,7 +1831,7 @@
         <iframe
           class="ryh-player-frame"
           src="about:blank"
-          scrolling="no"
+          ${filmService === 'pih' ? 'scrolling="no"' : ''}
           allowfullscreen
           allow="autoplay; fullscreen; picture-in-picture; encrypted-media"
           referrerpolicy="origin"

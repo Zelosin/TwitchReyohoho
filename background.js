@@ -5,7 +5,7 @@ const REYOHOHO_ORIGINS = ['https://reyohoho.com', 'https://www.reyohoho.com'];
 const APREL_ORIGIN = 'https://aprelteam.gokino.by';
 const MATRIX_ORIGIN = 'https://gokino.by';
 const MATRIX_FALLBACK_ORIGIN = 'https://matrix.gokino.by';
-const VIBIX_SYNC_WS_ORIGIN = 'wss://sync.videoframe2.com';
+const VIBIX_SYNC_WS_ORIGIN = 'wss://suseqa.moe/sync';
 
 const FETCH_HEADERS = {
   Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',

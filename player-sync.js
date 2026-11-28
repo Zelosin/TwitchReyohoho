@@ -3,7 +3,7 @@
     return;
   }
 
-  const VIBIX_WS_ORIGIN = 'wss://sync.videoframe2.com';
+  const VIBIX_WS_ORIGIN = 'wss://suseqa.moe/sync';
   const MAX_RECONNECT_ATTEMPTS = 8;
   const RECONNECT_BASE_MS = 1000;
   const HEARTBEAT_MS = 25000;
@@ -38,6 +38,7 @@
   let lastRemoteSeekAt = 0;
   let statePlaybackBootstrapUntil = 0;
   let lastLocalPlaybackAt = 0;
+  let lastRutubeMediaTime = null;
   let lastLocalPlaybackEvent = '';
   let lastAppliedRemotePlayback = null;
   let pendingOutboundPlayback = null;
@@ -141,9 +142,73 @@
 
     try {
       iframe.contentWindow.postMessage(message, '*');
+      if (message?.source === 'ryh-player-sync-bridge') {
+        if (message.command === 'seek' && typeof message.time === 'number') {
+          iframe.contentWindow.postMessage(
+            JSON.stringify({ type: 'player:setCurrentTime', data: { time: message.time } }),
+            '*'
+          );
+        } else if (message.command === 'play' || message.command === 'pause') {
+          iframe.contentWindow.postMessage(
+            JSON.stringify({
+              type: message.command === 'play' ? 'player:play' : 'player:pause',
+              data: {}
+            }),
+            '*'
+          );
+        }
+      }
       return true;
     } catch {
       return false;
+    }
+  }
+
+  function readRutubePlayerMessage(data) {
+    if (typeof data !== 'string' || !data.startsWith('{')) {
+      return null;
+    }
+    let parsed;
+    try {
+      parsed = JSON.parse(data);
+    } catch {
+      return null;
+    }
+    if (!parsed || typeof parsed.type !== 'string' || !parsed.type.startsWith('player:')) {
+      return null;
+    }
+    return parsed;
+  }
+
+  function handleRutubePlayerMessage(parsed) {
+    if (parsed.type === 'player:currentTime') {
+      const time = Number(parsed.data?.time ?? parsed.data?.currentTime);
+      if (!Number.isFinite(time) || time < 0 || time >= 100000) {
+        return;
+      }
+      if (lastRutubeMediaTime === null) {
+        lastRutubeMediaTime = time;
+        return;
+      }
+      const jump = Math.abs(time - lastRutubeMediaTime);
+      lastRutubeMediaTime = time;
+      if (jump >= SYNC_THRESHOLD) {
+        broadcastSeek(time);
+      }
+      return;
+    }
+
+    if (parsed.type !== 'player:changeState' && parsed.type !== 'player:playStart') {
+      return;
+    }
+
+    const state = String(parsed.data?.state || parsed.data?.status || '').toLowerCase();
+    const time = Number(parsed.data?.currentTime ?? parsed.data?.time);
+    const mediaTime = Number.isFinite(time) ? time : undefined;
+    if (parsed.type === 'player:playStart' || state === 'playing' || state === 'play') {
+      broadcastPlayback('play', mediaTime);
+    } else if (state === 'pause' || state === 'paused') {
+      broadcastPlayback('pause', mediaTime);
     }
   }
 
@@ -808,6 +873,12 @@
 
       const overlayFrame = getOverlayFrame();
       if (!overlayFrame?.contentWindow || event.source !== overlayFrame.contentWindow) {
+        return;
+      }
+
+      const rutubeMessage = readRutubePlayerMessage(data);
+      if (rutubeMessage) {
+        handleRutubePlayerMessage(rutubeMessage);
         return;
       }
 

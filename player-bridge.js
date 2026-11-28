@@ -211,6 +211,20 @@
     };
   }
 
+  function postRutubeCommand(type, data) {
+    try {
+      window.postMessage(
+        JSON.stringify({
+          type,
+          data: data || {}
+        }),
+        '*'
+      );
+    } catch {
+      /* ignore */
+    }
+  }
+
   function postPlayerCommand(command, value) {
     document.querySelectorAll('iframe').forEach((iframe) => {
       try {
@@ -264,6 +278,7 @@
       });
 
       postPlayerCommand('seek', target);
+      postRutubeCommand('player:setCurrentTime', { time: target });
       return applied;
     });
   }
@@ -363,6 +378,7 @@
       });
 
       postPlayerCommand(cmd, isRealMediaTime(time) ? time : undefined);
+      postRutubeCommand(cmd === 'play' ? 'player:play' : 'player:pause', {});
       window.setTimeout(syncPlaybackTrackingFromVideo, 200);
       return true;
     });
