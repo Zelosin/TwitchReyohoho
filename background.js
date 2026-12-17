@@ -167,7 +167,12 @@ async function clearYoutubeSessionIfNoLiveTab() {
   notifyYoutubeQueueTabs();
 }
 
-chrome.tabs.onRemoved.addListener(() => {
+chrome.tabs.onRemoved.addListener((tabId) => {
+  chrome.storage.session.get('playerOwnerTabId').then((stored) => {
+    if (stored.playerOwnerTabId === tabId) {
+      chrome.storage.session.remove('playerOwnerTabId').catch(() => {});
+    }
+  });
   clearYoutubeSessionIfNoLiveTab().catch(() => {});
 });
 
@@ -1113,8 +1118,10 @@ function sleepMs(ms) {
 
 function buildSyncRoomId(service, filmId) {
   if (service === 'matrix') {
-    const kpId = String(filmId || '').replace(/\D/g, '');
-    return kpId ? `matrix_${kpId}` : '';
+    const token = String(filmId || '')
+      .toLowerCase()
+      .replace(/[^a-z0-9]/g, '');
+    return token.length >= 8 ? `matrix_${token}` : '';
   }
 
   if (service === 'aprel') {
@@ -1890,7 +1897,116 @@ async function getPlayerEmbed(filmId, service) {
   return getReyohohoPlayerEmbed(filmId);
 }
 
+const embedWarmups = new Map();
+
+function cookieApplyUrl(cookie) {
+  const host = String(cookie.domain || '').replace(/^\./, '');
+  const protocol = cookie.secure ? 'https:' : 'http:';
+  return `${protocol}//${host}${cookie.path || '/'}`;
+}
+
+async function copyEmbedCookies(rawUrl) {
+  const cookies = await chrome.cookies.getAll({ url: rawUrl });
+  await Promise.all(
+    cookies.map((cookie) => {
+      const details = {
+        url: cookieApplyUrl(cookie),
+        name: cookie.name,
+        value: cookie.value,
+        path: cookie.path || '/',
+        secure: true,
+        httpOnly: cookie.httpOnly,
+        sameSite: 'no_restriction',
+        partitionKey: {
+          topLevelSite: 'https://twitch.tv',
+          hasCrossSiteAncestor: true
+        }
+      };
+      if (!cookie.hostOnly && cookie.domain) {
+        details.domain = cookie.domain;
+      }
+      if (cookie.expirationDate) {
+        details.expirationDate = cookie.expirationDate;
+      }
+      return chrome.cookies.set(details).catch(() => {
+        const fallback = { ...details };
+        fallback.partitionKey = { topLevelSite: 'https://twitch.tv' };
+        return chrome.cookies.set(fallback);
+      });
+    })
+  );
+  return cookies.length;
+}
+
+async function readEmbedCheck(tabId) {
+  const [result] = await chrome.scripting.executeScript({
+    target: { tabId },
+    func: () => {
+      const html = document.documentElement ? document.documentElement.innerHTML : '';
+      const blocked = html.includes('/include/wsdk.js') || html.includes('"confirmation"');
+      const rich = Boolean(
+        document.body &&
+          (document.body.querySelector('iframe, video, canvas') ||
+            (document.body.innerText || '').trim().length > 40)
+      );
+      return {
+        blocked,
+        rich,
+        complete: document.readyState === 'complete'
+      };
+    }
+  });
+  return result?.result || null;
+}
+
+async function waitForHumanCheck(tabId) {
+  const started = Date.now();
+  let sawChallenge = false;
+  while (Date.now() - started < 120000) {
+    try {
+      await chrome.tabs.get(tabId);
+    } catch {
+      return 'closed';
+    }
+    try {
+      const state = await readEmbedCheck(tabId);
+      if (state?.blocked) {
+        sawChallenge = true;
+      } else if (state?.complete && sawChallenge && state.rich) {
+        return 'ready';
+      }
+    } catch {
+      /* страница ещё открывается */
+    }
+    await sleepMs(500);
+  }
+  return 'timeout';
+}
+
+async function warmEmbed() {
+  return { ok: true, skipped: true };
+}
+
+function preparePlayerFrame(rawUrl) {
+  const pending = embedWarmups.get(rawUrl);
+  if (pending) {
+    return pending;
+  }
+  const job = warmEmbed(rawUrl).finally(() => {
+    embedWarmups.delete(rawUrl);
+  });
+  embedWarmups.set(rawUrl, job);
+  return job;
+}
+
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (message.type === 'preparePlayerFrame') {
+    preparePlayerFrame(message.url)
+      .then((result) => sendResponse(result))
+      .catch((error) => sendResponse({ ok: false, error: error.message }));
+    return true;
+  }
+
   if (message.type === 'searchMovies') {
     searchMovies(message.query, message.service)
       .then((results) => sendResponse({ ok: true, results }))
@@ -2241,6 +2357,43 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     getPlayerSyncStateInTab(tabId)
       .then((result) => sendResponse(result))
       .catch((error) => sendResponse({ ok: false, error: error.message }));
+    return true;
+  }
+
+  if (message.type === 'claimPlayerTab') {
+    const tabId = sender.tab?.id;
+    if (!tabId) {
+      sendResponse({ ok: false });
+      return false;
+    }
+    chrome.storage.session.get('playerOwnerTabId').then((stored) => {
+      const prev = stored.playerOwnerTabId;
+      chrome.storage.session.set({ playerOwnerTabId: tabId }).then(() => {
+        if (prev && prev !== tabId) {
+          chrome.tabs.sendMessage(prev, { type: 'releasePlayerOverlay' }).catch(() => {});
+        }
+        sendResponse({ ok: true });
+      });
+    });
+    return true;
+  }
+
+  if (message.type === 'canRestorePlayerTab') {
+    const tabId = sender.tab?.id;
+    chrome.storage.session.get('playerOwnerTabId').then((stored) => {
+      sendResponse({ ok: Boolean(tabId) && stored.playerOwnerTabId === tabId });
+    });
+    return true;
+  }
+
+  if (message.type === 'releasePlayerTab') {
+    const tabId = sender.tab?.id;
+    chrome.storage.session.get('playerOwnerTabId').then((stored) => {
+      if (!tabId || stored.playerOwnerTabId === tabId) {
+        chrome.storage.session.remove('playerOwnerTabId').catch(() => {});
+      }
+      sendResponse({ ok: true });
+    });
     return true;
   }
 

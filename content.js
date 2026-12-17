@@ -119,7 +119,8 @@
   const RYH_SHORT_PATTERN = /\bryh-([a-z0-9-]+)\b/gi;
   const APREL_SHORT_PATTERN =
     /\bapr-((?:films|serials|mults|anime|nocategory)(?:--[a-z0-9-]+)+)\b/gi;
-  const MATRIX_SHORT_PATTERN = /\bmtr-(\d{3,})\b/gi;
+  const MATRIX_ROOM_PATTERN = /\bmtr-([a-z0-9]{8,16})-(\d{3,})\b/gi;
+  const MATRIX_SHORT_PATTERN = /\bmtr-(\d{3,})(?!-)\b/gi;
   const RUTUBE_SHORT_PATTERN =
     /\brtb-(?:([a-f0-9]{32})|([a-z0-9]{8,16})(?:-([a-f0-9]{32}))?)\b/gi;
 
@@ -271,7 +272,8 @@
     syncConnected: false,
     syncViewerCount: 0,
     rutubeQueue: [],
-    rutubeRoomId: ''
+    rutubeRoomId: '',
+    matrixRoomId: ''
   };
 
   let syncBridgeTimer = null;
@@ -302,7 +304,39 @@
     if (mode === 'rutube') {
       return playerState.rutubeRoomId || '';
     }
+    if (mode === 'matrix') {
+      return playerState.matrixRoomId || '';
+    }
     return playerState.filmId;
+  }
+
+  function emptyPlayerState() {
+    return {
+      active: false,
+      mode: '',
+      filmId: null,
+      title: '',
+      embedUrl: '',
+      pageUrl: '',
+      roomId: '',
+      roomUrl: '',
+      players: [],
+      activePlayerId: '',
+      syncEnabled: false,
+      syncViewerCount: 0,
+      rutubeQueue: [],
+      rutubeRoomId: '',
+      matrixRoomId: ''
+    };
+  }
+
+  async function claimPlayerTab() {
+    await sendRuntimeMessage({ type: 'claimPlayerTab' }).catch(() => {});
+  }
+
+  async function canRestorePlayerTab() {
+    const response = await sendRuntimeMessage({ type: 'canRestorePlayerTab' }).catch(() => null);
+    return Boolean(response?.ok);
   }
 
   function encodeRutubeTitle(title) {
@@ -1316,11 +1350,19 @@
       return;
     }
 
-    iframe.onload = null;
-    iframe.src = iframeSrc;
+    const frame = document.createElement('iframe');
+    frame.className = iframe.className;
+    frame.setAttribute('allowfullscreen', '');
+    frame.allow = 'autoplay; fullscreen; picture-in-picture; encrypted-media; storage-access *';
+    frame.referrerPolicy = 'no-referrer';
+    if (iframe.hasAttribute('scrolling')) {
+      frame.setAttribute('scrolling', iframe.getAttribute('scrolling'));
+    }
+    iframe.replaceWith(frame);
+    frame.src = iframeSrc;
 
     if (isSyncSupportedMode(filmService) && playerState.syncEnabled) {
-      iframe.onload = () => {
+      frame.onload = () => {
         if (loadGeneration !== playerSourceLoadGeneration) {
           return;
         }
@@ -1833,8 +1875,8 @@
           src="about:blank"
           ${filmService === 'pih' ? 'scrolling="no"' : ''}
           allowfullscreen
-          allow="autoplay; fullscreen; picture-in-picture; encrypted-media"
-          referrerpolicy="origin"
+          allow="autoplay; fullscreen; picture-in-picture; encrypted-media; storage-access *"
+          referrerpolicy="no-referrer"
         ></iframe>
       </div>
     `;
@@ -1948,6 +1990,7 @@
       slug: normalizedRoomId.replace(/^\//, '')
     };
 
+    await claimPlayerTab();
     await storageSet({
       playerState,
       youtubeRoomState
@@ -2078,6 +2121,7 @@
     };
     lastRutubeViewerCount = 0;
 
+    await claimPlayerTab();
     await storageSet({ playerState, playerSyncEnabled: syncEnabled });
     updateSyncUi();
 
@@ -2119,7 +2163,8 @@
     activePlayerId,
     service,
     rutubeRoomId,
-    rutubeQueue
+    rutubeQueue,
+    matrixRoomId
   }) {
     cancelPendingPlayerLoads();
 
@@ -2167,9 +2212,23 @@
       await disconnectWatchParty();
     }
 
+    const explicitRutubeRoom = String(rutubeRoomId || '')
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9]/g, '');
     const nextRutubeRoomId =
       filmService === 'rutube'
-        ? String(rutubeRoomId || playerState.rutubeRoomId || '').trim() || createRutubeRoomId()
+        ? explicitRutubeRoom || createRutubeRoomId()
+        : '';
+    const explicitMatrixRoom = String(matrixRoomId || '')
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9]/g, '');
+    const nextMatrixRoomId =
+      filmService === 'matrix'
+        ? explicitMatrixRoom.length >= 8
+          ? explicitMatrixRoom
+          : createRutubeRoomId()
         : '';
     const keepRutubeSync =
       filmService === 'rutube' &&
@@ -2230,9 +2289,11 @@
       syncEnabled,
       syncViewerCount: keepRutubeSync ? playerState.syncViewerCount : 0,
       rutubeQueue: nextQueue,
-      rutubeRoomId: nextRutubeRoomId
+      rutubeRoomId: nextRutubeRoomId,
+      matrixRoomId: nextMatrixRoomId
     };
 
+    await claimPlayerTab();
     await storageSet({ playerState, playerSyncEnabled: syncEnabled });
 
     if (playerState.syncEnabled) {
@@ -2261,22 +2322,8 @@
     await leavePlayerSync();
 
     removeOverlay();
-    playerState = {
-      active: false,
-      mode: '',
-      filmId: null,
-      title: '',
-      embedUrl: '',
-      pageUrl: '',
-      roomId: '',
-      roomUrl: '',
-      players: [],
-      activePlayerId: '',
-      syncEnabled: false,
-      syncViewerCount: 0,
-      rutubeQueue: [],
-      rutubeRoomId: ''
-    };
+    playerState = emptyPlayerState();
+    await sendRuntimeMessage({ type: 'releasePlayerTab' }).catch(() => {});
     lastRutubeViewerCount = 0;
     await storageSet({ playerState });
     if (wasYoutube) {
@@ -2286,7 +2333,7 @@
     return { ok: true };
   }
 
-  async function loadFilmById(filmId, service) {
+  async function loadFilmById(filmId, service, matrixRoomId) {
     cancelPendingPlayerLoads();
 
     const resolvedService = resolveFilmService(filmId, service);
@@ -2316,7 +2363,8 @@
       pageUrl: data.pageUrl,
       players: sources,
       activePlayerId: data.activePlayerId,
-      service: data.service || resolvedService
+      service: data.service || resolvedService,
+      matrixRoomId
     });
   }
 
@@ -2425,7 +2473,8 @@
         const filmService = target.dataset.filmService;
         const roomSlug = target.dataset.roomSlug;
         const rutubeRoomId = target.dataset.rutubeRoomId;
-        if (!filmId && !roomSlug && !rutubeRoomId) {
+        const matrixRoomId = target.dataset.matrixRoomId;
+        if (!filmId && !roomSlug && !rutubeRoomId && !matrixRoomId) {
           return;
         }
 
@@ -2440,6 +2489,7 @@
         const linkFilmId = filmId;
         const linkService = filmService || resolveFilmService(filmId);
         const linkRutubeRoomId = rutubeRoomId;
+        const linkMatrixRoomId = matrixRoomId;
         window.setTimeout(async () => {
           try {
             if (linkRutubeRoomId) {
@@ -2450,6 +2500,11 @@
               });
               if (!result?.ok) {
                 console.warn('[RYH] Не удалось войти в Rutube комнату:', result?.error);
+              }
+            } else if (linkMatrixRoomId && linkFilmId) {
+              const result = await loadFilmById(linkFilmId, 'matrix', linkMatrixRoomId);
+              if (!result?.ok) {
+                console.warn('[RYH] Не удалось войти в Matrix комнату:', result?.error);
               }
             } else if (linkFilmId) {
               const result = await loadFilmById(linkFilmId, linkService);
@@ -2588,6 +2643,24 @@
     };
   }
 
+  function parseMatrixRoomLink(match) {
+    const roomToken = String(match[1] || '').toLowerCase();
+    const kpId = String(match[2] || '').replace(/\D/g, '');
+    if (!/^[a-z0-9]{8,16}$/.test(roomToken) || !kpId) {
+      return null;
+    }
+
+    return {
+      type: 'matrix_room',
+      service: 'matrix',
+      fullMatch: match[0],
+      index: match.index,
+      filmId: kpId,
+      slug: roomToken,
+      matrixRoomId: roomToken
+    };
+  }
+
   function parseRutubeShortLink(match) {
     const bareVideoId = String(match[1] || '').toLowerCase();
     const roomToken = String(match[2] || '').toLowerCase();
@@ -2682,6 +2755,15 @@
       }
     }
 
+    MATRIX_ROOM_PATTERN.lastIndex = 0;
+    const matrixRoomMatch = MATRIX_ROOM_PATTERN.exec(text);
+    if (matrixRoomMatch) {
+      const item = parseMatrixRoomLink(matrixRoomMatch);
+      if (item && (!best || item.index < best.index)) {
+        best = item;
+      }
+    }
+
     MATRIX_SHORT_PATTERN.lastIndex = 0;
     const matrixMatch = MATRIX_SHORT_PATTERN.exec(text);
     if (matrixMatch) {
@@ -2740,6 +2822,14 @@
       element.dataset.filmId = linkInfo.filmId;
       element.dataset.filmService = linkInfo.service || 'reyohoho';
       element.title = `Смотреть на ${getServiceLabel(linkInfo.service || 'reyohoho')} (${linkInfo.filmId})`;
+      return;
+    }
+
+    if (linkInfo.type === 'matrix_room') {
+      element.dataset.matrixRoomId = linkInfo.matrixRoomId || linkInfo.slug;
+      element.dataset.filmId = linkInfo.filmId;
+      element.dataset.filmService = 'matrix';
+      element.title = `Присоединиться к Matrix (${linkInfo.matrixRoomId || linkInfo.slug})`;
       return;
     }
 
@@ -2934,6 +3024,11 @@
       link.dataset.filmId = linkInfo.filmId;
       link.dataset.filmService = linkInfo.service || 'reyohoho';
       link.title = `Смотреть на ${getServiceLabel(linkInfo.service || 'reyohoho')} (${linkInfo.filmId})`;
+    } else if (linkInfo.type === 'matrix_room') {
+      link.dataset.matrixRoomId = linkInfo.matrixRoomId || linkInfo.slug;
+      link.dataset.filmId = linkInfo.filmId;
+      link.dataset.filmService = 'matrix';
+      link.title = `Присоединиться к Matrix (${linkInfo.matrixRoomId || linkInfo.slug})`;
     } else if (linkInfo.type === 'rutube_room') {
       link.dataset.rutubeRoomId = linkInfo.rutubeRoomId || linkInfo.slug;
       if (linkInfo.filmId) {
@@ -3456,7 +3551,8 @@
           queueLength: Array.isArray(playerState.rutubeQueue)
             ? playerState.rutubeQueue.length
             : 0,
-          rutubeRoomId: playerState.rutubeRoomId || ''
+          rutubeRoomId: playerState.rutubeRoomId || '',
+          matrixRoomId: playerState.matrixRoomId || ''
         });
       })().catch(() => {
         sendResponse({
@@ -3470,10 +3566,20 @@
           queueLength: Array.isArray(playerState.rutubeQueue)
             ? playerState.rutubeQueue.length
             : 0,
-          rutubeRoomId: playerState.rutubeRoomId || ''
+          rutubeRoomId: playerState.rutubeRoomId || '',
+          matrixRoomId: playerState.matrixRoomId || ''
         });
       });
       return true;
+    }
+
+    if (message.type === 'releasePlayerOverlay') {
+      leavePlayerSync().catch(() => {});
+      disconnectWatchParty().catch(() => {});
+      removeOverlay();
+      playerState = emptyPlayerState();
+      sendResponse({ ok: true });
+      return false;
     }
 
     if (message.type === 'addToRutubeQueue') {
@@ -3498,7 +3604,7 @@
     }
 
     if (message.type === 'loadFilmById') {
-      loadFilmById(message.filmId, message.service)
+      loadFilmById(message.filmId, message.service, message.matrixRoomId)
         .then(sendResponse)
         .catch((error) => sendResponse({ ok: false, error: error.message }));
       return true;
@@ -3547,6 +3653,15 @@
   }
 
   function restoreFromStorage() {
+    canRestorePlayerTab().then((allowed) => {
+      if (!allowed) {
+        return;
+      }
+      restoreStoredPlayer();
+    });
+  }
+
+  function restoreStoredPlayer() {
     storageGet(['playerState', 'youtubeRoomState', 'playerSyncEnabled']).then((stored) => {
       if (!stored.playerState?.active) {
         return;
@@ -3619,8 +3734,19 @@
         rutubeRoomId:
           stored.playerState.mode === 'rutube'
             ? stored.playerState.rutubeRoomId || createRutubeRoomId()
+            : '',
+        matrixRoomId:
+          stored.playerState.mode === 'matrix'
+            ? stored.playerState.matrixRoomId || createRutubeRoomId()
             : ''
       };
+      if (
+        playerState.mode === 'matrix' &&
+        playerState.matrixRoomId &&
+        playerState.matrixRoomId !== stored.playerState.matrixRoomId
+      ) {
+        storageSet({ playerState }).catch(() => {});
+      }
       const filmService = resolveFilmService(playerState.filmId, playerState.mode);
       const restoreToken = restoreLoadToken;
       const tryRestore = async (attempt = 0) => {

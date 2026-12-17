@@ -99,6 +99,63 @@ async function extensionCanWrite(handle) {
 
 let extensionUpdateInFlight = false;
 
+async function fetchExtensionVersion() {
+  const response = await fetch(`${EXTENSION_ORIGIN}/api/extension/version?t=${Date.now()}`, {
+    cache: 'no-store',
+    headers: { Accept: 'application/json', 'Cache-Control': 'no-cache' }
+  });
+  if (!response.ok) {
+    throw new Error('Сервер не ответил');
+  }
+  const body = await response.json();
+  return body && body.version ? String(body.version) : '';
+}
+
+function notifyExtensionUpdate(message) {
+  chrome.notifications.create(`reyohoho-update-${Date.now()}`, {
+    type: 'basic',
+    iconUrl: 'icons/icon128.png',
+    title: 'Twitch ReYohoho',
+    message
+  });
+}
+
+async function installExtensionUpdate(handle) {
+  const response = await fetch(`${EXTENSION_ORIGIN}/api/extension/code?t=${Date.now()}`, {
+    cache: 'no-store',
+    headers: { Accept: 'application/json', 'Cache-Control': 'no-cache' }
+  });
+  if (!response.ok) {
+    throw new Error('Не удалось скачать обновление');
+  }
+  const pkg = await response.json();
+  const current = extensionCurrentVersion();
+  const latest = pkg && pkg.version ? String(pkg.version) : '';
+  if (!pkg || !pkg.files || !pkg.files.length || compareExtensionVersions(latest, current) <= 0) {
+    return { updated: false, current, latest };
+  }
+  await writeExtensionPackage(handle, pkg.files);
+  await chrome.storage.local.set({ extensionUpdateAttempt: latest });
+  await chrome.storage.local.remove('extensionUpdateLatest');
+  notifyExtensionUpdate(`Версия ${latest} записана. Если номер не сменился, выбрана не папка расширения.`);
+  chrome.runtime.reload();
+  return { updated: true, current, latest };
+}
+
+async function reportWrongExtensionFolder() {
+  const stored = await chrome.storage.local.get('extensionUpdateAttempt');
+  const attempted = stored.extensionUpdateAttempt;
+  if (!attempted) {
+    return;
+  }
+  await chrome.storage.local.remove('extensionUpdateAttempt');
+  if (compareExtensionVersions(attempted, extensionCurrentVersion()) > 0) {
+    notifyExtensionUpdate(
+      `Версия осталась ${extensionCurrentVersion()}. Нужна папка из chrome://extensions, строка «Загружено без упаковки», а не новая пустая.`
+    );
+  }
+}
+
 async function checkExtensionUpdate() {
   if (extensionUpdateInFlight) {
     return { ok: true, updated: false, message: 'Проверка уже идёт' };
@@ -106,20 +163,17 @@ async function checkExtensionUpdate() {
   extensionUpdateInFlight = true;
   const current = extensionCurrentVersion();
   try {
-    const response = await fetch(`${EXTENSION_ORIGIN}/api/extension/version`, {
-      cache: 'no-store',
-      headers: { Accept: 'application/json' }
-    });
-    if (!response.ok) {
-      return { ok: false, current, message: 'Сервер не ответил' };
-    }
-    const body = await response.json();
-    const latest = body && body.version;
+    const latest = await fetchExtensionVersion();
     if (!latest || compareExtensionVersions(latest, current) <= 0) {
       await chrome.storage.local.remove('extensionUpdateLatest');
-      return { ok: true, updated: false, current, latest: latest || current, message: 'Уже последняя версия' };
+      return {
+        ok: true,
+        updated: false,
+        current,
+        latest: latest || current,
+        message: latest ? `На сервере ${latest}` : 'На сервере нет версии'
+      };
     }
-
     const handle = await loadExtensionDirectory();
     if (!(await extensionCanWrite(handle))) {
       await chrome.storage.local.set({ extensionUpdateLatest: latest });
@@ -129,28 +183,11 @@ async function checkExtensionUpdate() {
         needsFolder: true,
         current,
         latest,
-        message: 'Выберите папку расширения'
+        message: `На сервере ${latest}. Выберите папку расширения`
       };
     }
-
-    const codeResponse = await fetch(`${EXTENSION_ORIGIN}/api/extension/code`, {
-      cache: 'no-store',
-      headers: { Accept: 'application/json' }
-    });
-    if (codeResponse.status === 404) {
-      return { ok: true, updated: false, current, message: 'Уже последняя версия' };
-    }
-    if (!codeResponse.ok) {
-      return { ok: false, current, message: 'Не удалось скачать обновление' };
-    }
-    const pkg = await codeResponse.json();
-    if (!pkg || compareExtensionVersions(pkg.version, current) <= 0 || !pkg.files || !pkg.files.length) {
-      return { ok: true, updated: false, current, message: 'Уже последняя версия' };
-    }
-    await writeExtensionPackage(handle, pkg.files);
-    await chrome.storage.local.remove('extensionUpdateLatest');
-    chrome.runtime.reload();
-    return { ok: true, updated: true, current, latest: pkg.version };
+    const installed = await installExtensionUpdate(handle);
+    return { ok: true, ...installed, message: installed.updated ? '' : `На сервере ${installed.latest || latest}` };
   } catch (error) {
     return { ok: false, current, message: error.message || 'Не удалось обновить' };
   } finally {
@@ -167,6 +204,7 @@ const extensionIsWorker = typeof ServiceWorkerGlobalScope !== 'undefined'
 
 if (extensionIsWorker) {
   ensureExtensionUpdateAlarm();
+  reportWrongExtensionFolder();
 
   chrome.alarms.onAlarm.addListener((alarm) => {
     if (alarm.name === EXTENSION_UPDATE_ALARM) {

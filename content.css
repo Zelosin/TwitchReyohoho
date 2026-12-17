@@ -140,6 +140,10 @@
   display: none;
 }
 
+.ryh-player-overlay:has(.ryh-source-menu:not(.hidden)) .ryh-player-frame {
+  pointer-events: none;
+}
+
 .ryh-source-option {
   display: block;
   width: 100%;

@@ -4,11 +4,11 @@
 
   "name": "Twitch ReYohoho",
 
-  "version": "1.5.53",
+  "version": "1.6.1",
 
   "description": "Замена плеера Twitch на плеер ReYohoho с поиском фильмов и подсветкой ссылок в чате",
 
-  "permissions": ["activeTab", "storage", "scripting", "webNavigation", "alarms", "notifications", "windows"],
+  "permissions": ["activeTab", "storage", "scripting", "webNavigation", "alarms", "notifications", "windows", "cookies"],
 
   "host_permissions": [
 
@@ -155,6 +155,32 @@
       "css": ["rutube-content.css"],
 
       "run_at": "document_idle"
+
+    },
+
+    {
+
+      "matches": [
+
+        "https://*.obrut.show/*",
+
+        "https://p.lumex.space/*",
+
+        "https://*.lumex.space/*",
+
+        "https://kinovibe.co/*",
+
+        "https://*.flixcdn.space/*"
+
+      ],
+
+      "js": ["embed-compat.js"],
+
+      "all_frames": true,
+
+      "run_at": "document_start",
+
+      "world": "MAIN"
 
     },
 

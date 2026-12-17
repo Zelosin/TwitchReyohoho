@@ -140,8 +140,15 @@ function applyFilmFromPlayerState(state) {
   }
 }
 
-function getMatrixShareLink(kpId) {
-  return `mtr-${String(kpId || '').replace(/\D/g, '')}`;
+function getMatrixShareLink(kpId, roomId) {
+  const kp = String(kpId || '').replace(/\D/g, '');
+  const room = String(roomId || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, '');
+  if (room.length >= 8 && kp) {
+    return `mtr-${room}-${kp}`;
+  }
+  return `mtr-${kp}`;
 }
 
 function getRutubeShareLink(roomId, videoId) {
@@ -265,6 +272,15 @@ async function copyFilmLink() {
       }
     } catch {
       /* keep fallback link */
+    }
+  }
+
+  if ((selectedFilm.service || videoService) === 'matrix') {
+    try {
+      const state = await sendToContentScript('getState');
+      link = getMatrixShareLink(state?.filmId || selectedFilm.id, state?.matrixRoomId);
+    } catch {
+      link = getMatrixShareLink(selectedFilm.id);
     }
   }
 
@@ -959,52 +975,63 @@ initPopup();
 
 const extensionVersionEl = document.getElementById('extensionVersion');
 const extensionUpdateBtn = document.getElementById('extensionUpdateBtn');
+let serverExtensionVersion = '';
 
 async function refreshExtensionVersion() {
   const current = extensionCurrentVersion();
   extensionVersionEl.textContent = `v${current}`;
   try {
-    const response = await fetch('https://suseqa.moe/api/extension/version', { cache: 'no-store' });
-    if (!response.ok) {
-      return;
-    }
-    const body = await response.json();
-    if (body.version && compareExtensionVersions(body.version, current) > 0) {
-      extensionUpdateBtn.textContent = `Обновить до ${body.version}`;
-    }
+    serverExtensionVersion = await fetchExtensionVersion();
   } catch {
-    /* the installed version stays on screen */
+    serverExtensionVersion = '';
+    return;
+  }
+  if (!serverExtensionVersion) {
+    return;
+  }
+  extensionVersionEl.textContent = `v${current} · сервер ${serverExtensionVersion}`;
+  if (compareExtensionVersions(serverExtensionVersion, current) > 0) {
+    extensionUpdateBtn.textContent = `Обновить до ${serverExtensionVersion}`;
   }
 }
 
 extensionUpdateBtn.addEventListener('click', async () => {
   extensionUpdateBtn.disabled = true;
+  const current = extensionCurrentVersion();
   try {
-    let result = await chrome.runtime.sendMessage({ type: 'extensionUpdate' });
-    if (result?.needsFolder) {
-      let handle = await loadExtensionDirectory();
-      if (handle) {
-        const existing = await handle.requestPermission({ mode: 'readwrite' });
-        if (existing !== 'granted') {
-          handle = null;
-        }
-      }
-      if (!handle) {
-        handle = await showDirectoryPicker({ mode: 'readwrite', id: 'reyohoho-extension' });
-        const perm = await handle.requestPermission({ mode: 'readwrite' });
-        if (perm !== 'granted') {
-          showMessage('Нет доступа к папке расширения');
-          return;
-        }
-      }
-      await saveExtensionDirectory(handle);
-      result = await chrome.runtime.sendMessage({ type: 'extensionUpdate' });
+    if (!(serverExtensionVersion && compareExtensionVersions(serverExtensionVersion, current) > 0)) {
+      await refreshExtensionVersion();
     }
-    if (result?.updated) {
-      showMessage('Обновление устанавливается');
+    if (!(serverExtensionVersion && compareExtensionVersions(serverExtensionVersion, current) > 0)) {
+      showMessage(serverExtensionVersion ? `На сервере ${serverExtensionVersion}` : 'Сервер не ответил', serverExtensionVersion ? '' : 'error');
       return;
     }
-    showMessage(result?.message || 'Уже последняя версия', result?.ok === false ? 'error' : '');
+    showMessage('Папка из chrome://extensions, не новая');
+    let handle = await loadExtensionDirectory();
+    if (handle) {
+      const existing = await handle.requestPermission({ mode: 'readwrite' });
+      if (existing !== 'granted') {
+        handle = null;
+      }
+    }
+    if (!handle) {
+      handle = await showDirectoryPicker({ mode: 'readwrite', id: 'reyohoho-extension-folder' });
+    }
+    const perm = await handle.requestPermission({ mode: 'readwrite' });
+    if (perm !== 'granted') {
+      showMessage('Нет доступа к папке расширения');
+      return;
+    }
+    await saveExtensionDirectory(handle);
+    showMessage(`Скачивание ${serverExtensionVersion}…`);
+    const result = await chrome.runtime.sendMessage({ type: 'extensionUpdate' });
+    if (result?.needsFolder) {
+      await installExtensionUpdate(handle);
+      return;
+    }
+    if (result && result.ok === false) {
+      showMessage(result.message || 'Не удалось обновить', 'error');
+    }
   } catch (error) {
     if (error && error.name === 'AbortError') {
       showMessage('Папка не выбрана');

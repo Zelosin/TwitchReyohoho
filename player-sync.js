@@ -651,15 +651,20 @@
 
     roleAssigned = false;
 
+    let socket;
     try {
-      ws = new WebSocket(buildWsUrl());
+      socket = new WebSocket(buildWsUrl());
     } catch (error) {
       emit('sync-error', { error: error.message || 'WebSocket error' });
       scheduleReconnect();
       return;
     }
+    ws = socket;
 
-    ws.addEventListener('open', () => {
+    socket.addEventListener('open', () => {
+      if (ws !== socket) {
+        return;
+      }
       reconnectAttempts = 0;
       // Only trust generic "state.playing" right after (re)connect.
       statePlaybackBootstrapUntil = Date.now() + 5000;
@@ -672,7 +677,10 @@
       startHeartbeat();
     });
 
-    ws.addEventListener('message', (event) => {
+    socket.addEventListener('message', (event) => {
+      if (ws !== socket) {
+        return;
+      }
       let data;
       try {
         data = JSON.parse(event.data);
@@ -727,7 +735,10 @@
       }
     });
 
-    ws.addEventListener('close', () => {
+    socket.addEventListener('close', () => {
+      if (ws !== socket) {
+        return;
+      }
       ws = null;
       roleAssigned = false;
       stopHeartbeat();
@@ -737,9 +748,26 @@
       }
     });
 
-    ws.addEventListener('error', () => {
+    socket.addEventListener('error', () => {
+      if (ws !== socket) {
+        return;
+      }
       emit('sync-error', { error: 'Ошибка WebSocket-соединения' });
     });
+  }
+
+  function retireSocket() {
+    const previous = ws;
+    if (!previous) {
+      return;
+    }
+    intentionalClose = true;
+    ws = null;
+    try {
+      previous.close();
+    } catch {
+      /* ignore */
+    }
   }
 
   function connect(options) {
@@ -756,16 +784,7 @@
     const usernameChanged = Boolean(username && nextUsername !== username);
 
     if (forceReconnect || roomChanged || usernameChanged || wsOrigin !== nextWsOrigin) {
-      if (ws) {
-        intentionalClose = true;
-        try {
-          ws.close();
-        } catch {
-          /* ignore */
-        }
-        ws = null;
-        intentionalClose = false;
-      }
+      retireSocket();
     }
 
     roomId = nextRoomId;
@@ -786,14 +805,7 @@
     reconnectAttempts = 0;
     roleAssigned = false;
 
-    if (ws) {
-      try {
-        ws.close();
-      } catch {
-        /* ignore */
-      }
-      ws = null;
-    }
+    retireSocket();
 
     roomId = '';
     emit('sync-disconnected', {});
