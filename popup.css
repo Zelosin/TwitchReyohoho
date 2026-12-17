@@ -415,6 +415,31 @@ input[type='text']:focus {
   opacity: 0.9;
 }
 
+.extension-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: 10px;
+  color: #adadb8;
+  font-size: 11px;
+}
+
+.extension-update-btn {
+  border: 1px solid #3a3a3d;
+  background: #0e0e10;
+  color: #efeff1;
+  border-radius: 6px;
+  padding: 4px 8px;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.extension-update-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
 .message {
   min-height: 18px;
   font-size: 12px;

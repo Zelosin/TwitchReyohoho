@@ -2380,3 +2380,4 @@ chrome.runtime.onStartup.addListener(() => {
 });
 
 ensurePihAlarm();
+importScripts('extension-update.js');

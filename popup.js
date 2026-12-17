@@ -956,3 +956,64 @@ syncToggle?.addEventListener('change', async () => {
 });
 
 initPopup();
+
+const extensionVersionEl = document.getElementById('extensionVersion');
+const extensionUpdateBtn = document.getElementById('extensionUpdateBtn');
+
+async function refreshExtensionVersion() {
+  const current = extensionCurrentVersion();
+  extensionVersionEl.textContent = `v${current}`;
+  try {
+    const response = await fetch('https://suseqa.moe/api/extension/version', { cache: 'no-store' });
+    if (!response.ok) {
+      return;
+    }
+    const body = await response.json();
+    if (body.version && compareExtensionVersions(body.version, current) > 0) {
+      extensionUpdateBtn.textContent = `Обновить до ${body.version}`;
+    }
+  } catch {
+    /* the installed version stays on screen */
+  }
+}
+
+extensionUpdateBtn.addEventListener('click', async () => {
+  extensionUpdateBtn.disabled = true;
+  try {
+    let result = await chrome.runtime.sendMessage({ type: 'extensionUpdate' });
+    if (result?.needsFolder) {
+      let handle = await loadExtensionDirectory();
+      if (handle) {
+        const existing = await handle.requestPermission({ mode: 'readwrite' });
+        if (existing !== 'granted') {
+          handle = null;
+        }
+      }
+      if (!handle) {
+        handle = await showDirectoryPicker({ mode: 'readwrite', id: 'reyohoho-extension' });
+        const perm = await handle.requestPermission({ mode: 'readwrite' });
+        if (perm !== 'granted') {
+          showMessage('Нет доступа к папке расширения');
+          return;
+        }
+      }
+      await saveExtensionDirectory(handle);
+      result = await chrome.runtime.sendMessage({ type: 'extensionUpdate' });
+    }
+    if (result?.updated) {
+      showMessage('Обновление устанавливается');
+      return;
+    }
+    showMessage(result?.message || 'Уже последняя версия', result?.ok === false ? 'error' : '');
+  } catch (error) {
+    if (error && error.name === 'AbortError') {
+      showMessage('Папка не выбрана');
+      return;
+    }
+    showMessage(error.message || 'Не удалось обновить', 'error');
+  } finally {
+    extensionUpdateBtn.disabled = false;
+  }
+});
+
+refreshExtensionVersion();
